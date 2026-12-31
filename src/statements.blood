@@ -63,40 +63,56 @@ priv fn holds_text(code: str) -> bool {
     code.starts_with("let ") && code.split("\"").len() == 3 && !code.contains("{") && !code.contains("+")
 }
 
-/// A statement may begin with a control-flow header and carry an assignment
-/// within its braces. Never use the header's keyword as the binding.
-pub fn assigned_name(code: str) -> str {
-    let direct = statement_binding(code)
-    if is_binding_name(direct) { return direct }
-    let start = code.len()
-    let at: u64 = 0
-    let quoted = false
-    while at <= code.len() {
-        let b = if at == code.len() { 0u8 } else { code.byte(at) }
-        if b == '"' { quoted = !quoted }
-        if at == code.len() || (!quoted && b == '{') {
-            if start < at {
-                let binding = statement_binding(code[start..at].trim())
-                if is_binding_name(binding) { return binding }
-            }
-            start = at + 1
-        }
-        at += 1
+/// Words that can come before an assignment on the same line. Blood keeps all of them for itself.
+priv const LEADING_WORDS: [str; 12] = ["if", "else", "while", "loop", "match", "return", "defer", "unsafe", "try", "fn", "pub", "priv"]
+
+priv fn leading_word(code: str) -> str {
+    // `test` is only special before a title. It can also be the name of a variable.
+    if code.starts_with("test \"") { return "test" }
+    if code.starts_with("pub const ") || code.starts_with("priv const ") { return "" }
+    for w in LEADING_WORDS {
+        if code.starts_with(w) && (code.len() == w.len() || !is_word_byte(code.byte(w.len()))) { return w }
     }
     ""
 }
 
-priv fn is_binding_name(name: str) -> bool {
-    if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
-    for keyword in [
-        "if", "else", "while", "match", "return", "defer", "errdefer", "break", "continue",
-        "loop", "try", "catch", "provide", "fn", "pub", "priv", "test", "namespace", "let",
-        "for", "const", "mut", "move", "fail", "in", "is", "true", "false",
-    ] { if name == keyword { return false } }
-    true
+/// Where the text after the first opening brace starts. A brace in quoted text does not count.
+priv fn block_body(code: str) -> Option<u64> {
+    let quoted = false
+    let skip_to: u64 = 0
+    for at in 0..code.len() {
+        if at < skip_to { continue }
+        let b = code.byte(at)
+        if b == '\\' { skip_to = at + 2 }
+        else if !quoted && code[at..].starts_with("'\"'") { skip_to = at + 3 }
+        else if b == '"' { quoted = !quoted }
+        else if !quoted && b == '{' { return .Some(at + 1) }
+    }
+    .None
 }
 
-priv fn statement_binding(code: str) -> str {
+/// The variable that a statement gives a value to. `if ready { x = y` answers `x`.
+pub fn assigned_name(code: str) -> str {
+    let rest = code.trim().clone()
+    // The limit keeps a hostile line of nested blocks cheap. No real line comes near it.
+    for _ in 0..32 {
+        if rest.starts_with("{") { rest = rest[1..].trim().clone(); continue }
+        let word = leading_word(rest)
+        if word.is_empty() { return target_name(rest) }
+        let head = rest.clone()
+        if block_body(rest) is .Some(open) {
+            let body = rest[open..].trim().clone()
+            if !target_name(body).is_empty() { rest = body; continue }
+            head = rest[..open - 1].clone()
+        }
+        // A condition can still change a value: `if seen.insert(x) {`. Nothing runs after a `return`.
+        if word != "if" && word != "while" && word != "match" && word != "else" { return "" }
+        rest = head[word.len()..].trim().clone()
+    }
+    ""
+}
+
+priv fn target_name(code: str) -> str {
     for prefix in ["let mut ", "let ", "pub const ", "priv const ", "const ", "for "] {
         if code.starts_with(prefix) { return first_name(code, prefix.len()) }
     }
