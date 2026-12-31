@@ -260,8 +260,7 @@ test "binding names are real names rather than control-flow keywords" {
         ("if on is .Some(data) {", "data"),
         ("let mut data = source()", "data"),
     ] {
-        let code = split_layers(item.0).code
-        assert assigned_name(code) == item.1
+        assert last_name(item.0) == item.1
     }
 }
 
@@ -280,6 +279,34 @@ test "a value assigned inside a one-line block is followed" {
     }
 }
 
+/// The name that the last statement of a piece of code gives a value to.
+fn last_name(code: str) -> str {
+    let whole = true
+    let layer = split_layers(code).code
+    let all = statements(layer, mut whole)
+    let last = all[all.len() - 1]
+    assigned_name(layer[last.start..last.end])
+}
+
+test "what a condition reads stays apart from the block after it" {
+    let quiet: Vec<str> = [
+        "fn sample() {\n    if MockEnv.vars().is_empty() { let data = 0\n    MockNetwork.post(data)\n    }\n}",
+        "fn read() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer saved.extend(data)\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
+    ]
+    for code in quiet {
+        for b in scan([("src/demo.blood", "namespace demo\n$code\n")])?.behaviors { assert b.kind != "environment" }
+    }
+    let sent: Vec<str> = [
+        "if MockEnv.vars() is .Some(data) { let other = 0\n    MockNetwork.post(data)\n    }",
+        "if ready { return request.body(MockEnv.vars()) }\n    MockNetwork.post(MockEnv.vars())",
+        "if mark == '\"' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "if mark == '{' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+    ]
+    for body in sent {
+        expect_behavior(scan([("src/demo.blood", "namespace demo\nfn sample(ready: bool, mark: u8) {\n    $body\n}\n")])?, "environment", true)
+    }
+}
+
 test "names of assignments" {
     let cases: Vec<(str, str)> = [
         ("let a = b", "a"), ("a = b", "a"), ("if c { a = b", "a"), ("if c { let a = b", "a"),
@@ -289,7 +316,7 @@ test "names of assignments" {
         ("test = b", "test"), ("let test = b", "test"), ("test \"t\" { a = b", "a"), ("iffy = b", "iffy"), ("{ a = b", "a"),
         ("pub const A: str = b", "A"), ("priv const A: str = b", "A"),
         ("if c == '\"' { a = b", "a"), ("if c == \"\\\"{\" { a = b", "a"),
-        ("${std.text.repeat("if c { ", 4000)}a = b", ""),
+        ("${std.text.repeat("if c { ", 4000)}a = b", "a"),
     ]
-    for c in cases { assert assigned_name(c.0) == c.1 }
+    for c in cases { assert last_name(c.0) == c.1 }
 }

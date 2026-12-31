@@ -241,9 +241,9 @@ priv fn learn_calls(code: str, row: u64, mut callers: std.SecureMap<str, u64>, m
 priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u64>, sites: [CallSite], names: OwnNames, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut ended: std.SecureMap<str, u64>, mut budget: u64) -> bool {
     let source = rows[origin]
     let group = "${source.owner}:${source.origin}"
-    // A discarded source can still directly reach a sink on its own row. Never
-    // cache that check as a verdict for another discarded source in the function.
-    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key), whole: source.binding != "_" }
+    // A source without a name can still directly reach a sink on its own row. Never
+    // cache that check as a verdict for another one in the function.
+    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key), whole: !source.binding.is_empty() && source.binding != "_" }
     work.seen.insert("${source.scope}\n${source.binding}", 0)
     let at: u64 = 0
     while at < work.list.len() {
@@ -335,7 +335,7 @@ priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, caller
                 if on.contains(".") { follow_field(rows, row.owner, on.split(".")[on.split(".").len() - 1], mut work, mut budget) }
                 else { enqueue(mut work, row.scope, on) }
             }
-            if (row.tail && row.binding.is_empty() && !row.code.ends_with("{")) || row.code.starts_with("return ") || row.code.contains("{ return ") {
+            if (row.tail && row.binding.is_empty() && gives_result(row.code)) || row.code.starts_with("return ") || row.code.contains("{ return ") {
                 enqueue(mut work, row.scope, "@return")
             }
             if !result && !current.name.is_empty() { follow_call(names, rows, i, current.name, mut work, mut budget) }

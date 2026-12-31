@@ -19,10 +19,22 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
     let quoted = false
     while at <= code.len() {
         let b = if at == code.len() { 10u8 } else { code.byte(at) }
+        // A quote or a brace between single quotes is one character, not the start of anything.
+        if b == 39 && !quoted {
+            let close = if at + 1 < code.len() && code.byte(at + 1) == 92 { at + 3 } else { at + 2 }
+            if close < code.len() && code.byte(close) == 39 && code.byte(at + 1) != 10 { at = close + 1; continue }
+        }
         if b == '"' { quoted = !quoted }
         if !quoted {
             if b == '(' || b == '[' { depth += 1 }
             if (b == ')' || b == ']') && depth > 0 { depth -= 1 }
+        }
+        // `if ready { x = y` is two statements. What the condition reads does not go into `x`.
+        if b == '{' && !quoted && depth == 0 && starts_block(code[start..at].trim()) {
+            if result.len() >= 240000 { complete = false; break }
+            result.push(Statement { start, end: at + 1, line: first })
+            start = at + 1
+            first = line
         }
         if at == code.len() || (!quoted && depth == 0 && (b == 10 || b == ';' || b == '}')) {
             let chunk = code[start..at].trim()
@@ -63,53 +75,44 @@ priv fn holds_text(code: str) -> bool {
     code.starts_with("let ") && code.split("\"").len() == 3 && !code.contains("{") && !code.contains("+")
 }
 
-/// Words that can come before an assignment on the same line. Blood keeps all of them for itself.
-priv const LEADING_WORDS: [str; 12] = ["if", "else", "while", "loop", "match", "return", "defer", "unsafe", "try", "fn", "pub", "priv"]
+/// Words that can come before a name on the same line. Blood keeps all of them for itself.
+priv const LEADING_WORDS: [str; 15] = ["if", "else", "while", "loop", "match", "return", "defer", "errdefer", "unsafe", "try", "fn", "pub", "priv", "for", "test"]
 
 priv fn leading_word(code: str) -> str {
-    // `test` is only special before a title. It can also be the name of a variable.
-    if code.starts_with("test \"") { return "test" }
-    if code.starts_with("pub const ") || code.starts_with("priv const ") { return "" }
     for w in LEADING_WORDS {
-        if code.starts_with(w) && (code.len() == w.len() || !is_word_byte(code.byte(w.len()))) { return w }
+        if !code.starts_with(w) || (code.len() > w.len() && is_word_byte(code.byte(w.len()))) { continue }
+        // `test` is only special before a title. It can also be the name of a variable.
+        if w == "test" && !code.starts_with("test \"") { return "" }
+        return w
     }
     ""
 }
 
-/// Where the text after the first opening brace starts. A brace in quoted text does not count.
-priv fn block_body(code: str) -> Option<u64> {
-    let quoted = false
-    let skip_to: u64 = 0
-    for at in 0..code.len() {
-        if at < skip_to { continue }
-        let b = code.byte(at)
-        if b == '\\' { skip_to = at + 2 }
-        else if !quoted && code[at..].starts_with("'\"'") { skip_to = at + 3 }
-        else if b == '"' { quoted = !quoted }
-        else if !quoted && b == '{' { return .Some(at + 1) }
-    }
-    .None
+/// Whether a `{` after this code starts a block, and not a value.
+priv fn starts_block(code: str) -> bool {
+    let word = leading_word(code)
+    if word == "pub" || word == "priv" { return code[word.len()..].trim().starts_with("fn ") }
+    // `return Point { x: 1 }` gives back a value.
+    !word.is_empty() && word != "return" && code.len() <= 131072
 }
 
-/// The variable that a statement gives a value to. `if ready { x = y` answers `x`.
+/// The variable that a statement gives a value to. `if seen.insert(x) {` answers `seen`.
 pub fn assigned_name(code: str) -> str {
     let rest = code.trim().clone()
-    // The limit keeps a hostile line of nested blocks cheap. No real line comes near it.
-    for _ in 0..32 {
-        if rest.starts_with("{") { rest = rest[1..].trim().clone(); continue }
+    for _ in 0..LEADING_WORDS.len() {
         let word = leading_word(rest)
-        if word.is_empty() { return target_name(rest) }
-        let head = rest.clone()
-        if block_body(rest) is .Some(open) {
-            let body = rest[open..].trim().clone()
-            if !target_name(body).is_empty() { rest = body; continue }
-            head = rest[..open - 1].clone()
-        }
-        // A condition can still change a value: `if seen.insert(x) {`. Nothing runs after a `return`.
-        if word != "if" && word != "while" && word != "match" && word != "else" { return "" }
-        rest = head[word.len()..].trim().clone()
+        if word.is_empty() || word == "for" || is_constant(rest) { return target_name(rest) }
+        // Nothing runs after a `return`, and what a `defer` changes is only changed at the end.
+        if word != "if" && word != "while" && word != "match" && word != "else" && word != "try" && word != "unsafe" { return "" }
+        rest = rest[word.len()..].trim().clone()
     }
     ""
+}
+
+/// Whether this last statement of a function can be its result.
+pub fn gives_result(code: str) -> bool {
+    let word = leading_word(code)
+    word != "defer" && word != "errdefer" && !code.ends_with("{")
 }
 
 priv fn target_name(code: str) -> str {
