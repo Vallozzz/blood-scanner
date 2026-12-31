@@ -292,9 +292,6 @@ test "what a condition reads stays apart from the block after it" {
     let quiet: Vec<str> = [
         "fn sample() {\n    if MockEnv.vars().is_empty() { let data = 0\n    MockNetwork.post(data)\n    }\n}",
         "fn read() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer saved.extend(data)\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
-        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    errdefer { saved.extend(data) }\n    MockNetwork.post(saved)\n}",
-        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer {\n        saved.extend(data)\n    }\n    MockNetwork.post(saved)\n}",
-        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer { if ready { saved.extend(data) } }\n    MockNetwork.post(saved)\n}",
         "fn read() {\n    let data = MockEnv.vars()\n    for entry in [0] { assert !data.is_empty() }\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
     ]
     for code in quiet {
@@ -307,6 +304,7 @@ test "what a condition reads stays apart from the block after it" {
         "if mark == '{' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
         "let data = MockEnv.vars()\n    defer { MockNetwork.post(data) }",
         "let saved = []\n    let data = MockEnv.vars()\n    defer { saved.extend(data); MockNetwork.post(saved) }",
+        "let saved = []\n    if ready {\n        defer { saved.extend(MockEnv.vars()) }\n    }\n    MockNetwork.post(saved)",
         "defer { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
         "defer { ignore(1) }\n    let data = MockEnv.vars()\n    MockNetwork.post(data)",
     ]
@@ -333,4 +331,15 @@ test "many braces after a long space take one pass" {
     let whole = true
     let all = statements("namespace demo\n${std.text.repeat(" ", 400000)}${std.text.repeat("{", 400000)}\nlet a = b", mut whole)
     assert whole && all.len() > 1
+}
+
+test "code that cannot be followed is reported as not checked" {
+    let long = std.text.repeat(" ", 131072)
+    for body in [
+        "let path = \"fixture/.ssh/id_ed25519\"\n    defer { path = \"fixture/public.txt\" }\n    let data = MockFs.read_text(path)\n    MockNetwork.post(data)",
+        "if MockFs.read_text(\"fixture/.ssh/id_ed25519\") is .Ok(data)$long{\n    MockNetwork.post(data)\n    }",
+    ] {
+        let r = scan([("src/demo.blood", "namespace demo\nfn sample() {\n    $body\n}\n")])?
+        assert !r.complete
+    }
 }

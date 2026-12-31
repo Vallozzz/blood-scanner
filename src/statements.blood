@@ -7,8 +7,8 @@ pub struct Statement {
     pub end: u64,
     pub line: u64,
     pub tail: bool = false,
-    /// Which `defer { ... }` block it is in, or 0. Such a block runs when its function ends.
-    pub deferred: u64 = 0,
+    /// Whether it is in a `defer { ... }` block. Such a block runs later than the lines after it.
+    pub deferred: bool = false,
 }
 
 pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
@@ -20,7 +20,7 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
     let at: u64 = 0
     let quoted = false
     let braces: u64 = 0
-    let deferred: u64 = 0
+    let deferred = false
     let outside: u64 = 0
     while at <= code.len() {
         let b = if at == code.len() { 10u8 } else { code.byte(at) }
@@ -39,9 +39,11 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
         // `if ready { x = y` is two statements. What the condition reads does not go into `x`.
         if b == '{' && !quoted && depth == 0 && starts_block(code[start..at]) {
             if result.len() >= 240000 { complete = false; break }
+            // Too long to look into, brace included.
+            if at + 1 - start > 131072 { complete = false }
             result.push(Statement { start, end: at + 1, line: first, deferred })
             let word = leading_word(code[start..at])
-            if deferred == 0 && (word == "defer" || word == "errdefer") { deferred = at + 1; outside = braces }
+            if !deferred && (word == "defer" || word == "errdefer") { deferred = true; outside = braces }
             start = at + 1
             first = line
         }
@@ -72,7 +74,7 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
         if b == '{' && !quoted { braces += 1 }
         if b == '}' && !quoted && braces > 0 {
             braces -= 1
-            if braces == outside { deferred = 0 }
+            if braces == outside { deferred = false }
         }
         if b == 10 { line += 1 }
         at += 1
@@ -111,7 +113,7 @@ priv fn starts_block(code: str) -> bool {
         return code[at..].starts_with("fn ")
     }
     // `return Point { x: 1 }` gives back a value.
-    !word.is_empty() && word != "return" && code.len() <= 131072
+    !word.is_empty() && word != "return"
 }
 
 /// The variable that a statement gives a value to. `if seen.insert(x) {` answers `seen`.
@@ -120,7 +122,7 @@ pub fn assigned_name(code: str) -> str {
     for _ in 0..LEADING_WORDS.len() {
         let word = leading_word(rest)
         if word.is_empty() || word == "for" || is_constant(rest) { return target_name(rest) }
-        // Nothing runs after a `return`, and what a `defer` changes is only changed at the end.
+        // Nothing runs after a `return`, and what a `defer` changes is only changed later.
         if word != "if" && word != "while" && word != "match" && word != "else" && word != "try" && word != "unsafe" { return "" }
         rest = rest[word.len()..].trim().clone()
     }
