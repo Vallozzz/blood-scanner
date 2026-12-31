@@ -292,6 +292,10 @@ test "what a condition reads stays apart from the block after it" {
     let quiet: Vec<str> = [
         "fn sample() {\n    if MockEnv.vars().is_empty() { let data = 0\n    MockNetwork.post(data)\n    }\n}",
         "fn read() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer saved.extend(data)\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
+        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    errdefer { saved.extend(data) }\n    MockNetwork.post(saved)\n}",
+        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer {\n        saved.extend(data)\n    }\n    MockNetwork.post(saved)\n}",
+        "fn sample() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer { if ready { saved.extend(data) } }\n    MockNetwork.post(saved)\n}",
+        "fn read() {\n    let data = MockEnv.vars()\n    for entry in [0] { assert !data.is_empty() }\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
     ]
     for code in quiet {
         for b in scan([("src/demo.blood", "namespace demo\n$code\n")])?.behaviors { assert b.kind != "environment" }
@@ -301,6 +305,10 @@ test "what a condition reads stays apart from the block after it" {
         "if ready { return request.body(MockEnv.vars()) }\n    MockNetwork.post(MockEnv.vars())",
         "if mark == '\"' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
         "if mark == '{' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "let data = MockEnv.vars()\n    defer { MockNetwork.post(data) }",
+        "let saved = []\n    let data = MockEnv.vars()\n    defer { saved.extend(data); MockNetwork.post(saved) }",
+        "defer { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "defer { ignore(1) }\n    let data = MockEnv.vars()\n    MockNetwork.post(data)",
     ]
     for body in sent {
         expect_behavior(scan([("src/demo.blood", "namespace demo\nfn sample(ready: bool, mark: u8) {\n    $body\n}\n")])?, "environment", true)
@@ -319,4 +327,10 @@ test "names of assignments" {
         ("${std.text.repeat("if c { ", 4000)}a = b", "a"),
     ]
     for c in cases { assert last_name(c.0) == c.1 }
+}
+
+test "many braces after a long space take one pass" {
+    let whole = true
+    let all = statements("namespace demo\n${std.text.repeat(" ", 400000)}${std.text.repeat("{", 400000)}\nlet a = b", mut whole)
+    assert whole && all.len() > 1
 }

@@ -7,6 +7,8 @@ pub struct Statement {
     pub end: u64,
     pub line: u64,
     pub tail: bool = false,
+    /// Which `defer { ... }` block it is in, or 0. Such a block runs when its function ends.
+    pub deferred: u64 = 0,
 }
 
 pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
@@ -17,8 +19,13 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
     let first = line
     let at: u64 = 0
     let quoted = false
+    let braces: u64 = 0
+    let deferred: u64 = 0
+    let outside: u64 = 0
     while at <= code.len() {
         let b = if at == code.len() { 10u8 } else { code.byte(at) }
+        // Leave out the space before a statement once, not again at every brace.
+        if at == start && at < code.len() && b != 10 && b <= 32 { start += 1; at += 1; continue }
         // A quote or a brace between single quotes is one character, not the start of anything.
         if b == 39 && !quoted {
             let close = if at + 1 < code.len() && code.byte(at + 1) == 92 { at + 3 } else { at + 2 }
@@ -30,9 +37,11 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
             if (b == ')' || b == ']') && depth > 0 { depth -= 1 }
         }
         // `if ready { x = y` is two statements. What the condition reads does not go into `x`.
-        if b == '{' && !quoted && depth == 0 && starts_block(code[start..at].trim()) {
+        if b == '{' && !quoted && depth == 0 && starts_block(code[start..at]) {
             if result.len() >= 240000 { complete = false; break }
-            result.push(Statement { start, end: at + 1, line: first })
+            result.push(Statement { start, end: at + 1, line: first, deferred })
+            let word = leading_word(code[start..at])
+            if deferred == 0 && (word == "defer" || word == "errdefer") { deferred = at + 1; outside = braces }
             start = at + 1
             first = line
         }
@@ -48,17 +57,22 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
                 // A static data table with no calls cannot perform I/O. One that carries text is
                 // kept, so that using it as a path is noticed.
                 if chunk.contains("(") { complete = false }
-                else if is_constant(chunk) || holds_text(chunk) { result.push(Statement { start, end: at, line: first }) }
+                else if is_constant(chunk) || holds_text(chunk) { result.push(Statement { start, end: at, line: first, deferred }) }
                 else if chunk.contains("\"") { complete = false }
             }
             else if !chunk.is_empty() {
-                result.push(Statement { start, end: at, line: first, tail: b == '}' })
+                result.push(Statement { start, end: at, line: first, tail: b == '}', deferred })
             } else if b == '}' && !result.is_empty() {
                 let last = result.len() - 1
                 result[last].tail = true
             }
             start = at + 1
             first = if b == 10 { line + 1 } else { line }
+        }
+        if b == '{' && !quoted { braces += 1 }
+        if b == '}' && !quoted && braces > 0 {
+            braces -= 1
+            if braces == outside { deferred = 0 }
         }
         if b == 10 { line += 1 }
         at += 1
@@ -91,7 +105,11 @@ priv fn leading_word(code: str) -> str {
 /// Whether a `{` after this code starts a block, and not a value.
 priv fn starts_block(code: str) -> bool {
     let word = leading_word(code)
-    if word == "pub" || word == "priv" { return code[word.len()..].trim().starts_with("fn ") }
+    if word == "pub" || word == "priv" {
+        let at = word.len()
+        while at < code.len() && at < 64 && code.byte(at) <= 32 { at += 1 }
+        return code[at..].starts_with("fn ")
+    }
     // `return Point { x: 1 }` gives back a value.
     !word.is_empty() && word != "return" && code.len() <= 131072
 }
@@ -109,10 +127,10 @@ pub fn assigned_name(code: str) -> str {
     ""
 }
 
-/// Whether this last statement of a function can be its result.
+/// Whether this last statement of a function can be its result. An `assert` has none.
 pub fn gives_result(code: str) -> bool {
     let word = leading_word(code)
-    word != "defer" && word != "errdefer" && !code.ends_with("{")
+    word != "defer" && word != "errdefer" && !code.ends_with("{") && !code.starts_with("assert ") && !code.starts_with("assert(")
 }
 
 priv fn target_name(code: str) -> str {

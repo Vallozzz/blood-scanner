@@ -398,6 +398,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
     let origins: Vec<u64> = []
     let names: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     learn_constants(p, owners, mut names, mut complete)
+    let waiting: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     for i in 0..p.sources.len() {
         let f = p.sources[i]
         if is_manifest_path(f.path) { continue }
@@ -466,7 +467,25 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
             if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
                 origins.push(rows.len())
             }
-            rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail })
+            // What a deferred block changes is too late for the lines after the block. It only
+            // counts for the rest of the block, so the name waits until it is used there.
+            if stmt.deferred > 0 {
+                let from: u64 = 0
+                while from < code.len() {
+                    let word = first_name(code, from)
+                    if word.is_empty() { break }
+                    while !is_word_byte(code.byte(from)) { from += 1 }
+                    from += word.len()
+                    if word.len() > 128 { continue }
+                    let row = waiting.get_cloned_str("$i:${stmt.deferred}:$word") ?? rows.len()
+                    if row < rows.len() { rows[row].binding = word }
+                }
+                if !binding.is_empty() && binding.len() <= 128 {
+                    waiting.insert("$i:${stmt.deferred}:$binding", rows.len())
+                    binding = ""
+                }
+            }
+            rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail && stmt.deferred == 0 })
         }
     }
     if origins.is_empty() { return complete && facts.len() < 256 }
