@@ -63,7 +63,40 @@ priv fn holds_text(code: str) -> bool {
     code.starts_with("let ") && code.split("\"").len() == 3 && !code.contains("{") && !code.contains("+")
 }
 
+/// A statement may begin with a control-flow header and carry an assignment
+/// within its braces. Never use the header's keyword as the binding.
 pub fn assigned_name(code: str) -> str {
+    let direct = statement_binding(code)
+    if is_binding_name(direct) { return direct }
+    let start = code.len()
+    let at: u64 = 0
+    let quoted = false
+    while at <= code.len() {
+        let b = if at == code.len() { 0u8 } else { code.byte(at) }
+        if b == '"' { quoted = !quoted }
+        if at == code.len() || (!quoted && b == '{') {
+            if start < at {
+                let binding = statement_binding(code[start..at].trim())
+                if is_binding_name(binding) { return binding }
+            }
+            start = at + 1
+        }
+        at += 1
+    }
+    ""
+}
+
+priv fn is_binding_name(name: str) -> bool {
+    if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
+    for keyword in [
+        "if", "else", "while", "match", "return", "defer", "errdefer", "break", "continue",
+        "loop", "try", "catch", "provide", "fn", "pub", "priv", "test", "namespace", "let",
+        "for", "const", "mut", "move", "fail", "in", "is", "true", "false",
+    ] { if name == keyword { return false } }
+    true
+}
+
+priv fn statement_binding(code: str) -> str {
     for prefix in ["let mut ", "let ", "pub const ", "priv const ", "const ", "for "] {
         if code.starts_with(prefix) { return first_name(code, prefix.len()) }
     }

@@ -185,3 +185,82 @@ fn sample() {
 """
     expect_behavior(scan([("src/demo.blood", fn_param)])?, "private-file", true)
 }
+
+test "an inline discarded child-process result does not taint unrelated network traffic" {
+    // This is source text for scan only; no child or network connection is started.
+    let source = """
+namespace repro.main
+fn start(program: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key.is_empty() { continue }
+        env.push("$$key=$$value")
+    }
+    let cmd = std.sys.Command { env: .Some(env), ..std.sys.command(program) }
+    let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    done.status is .Code { code: 0 }
+}
+fn main() needs { std.sys.Env, std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
+    if true { let _ = start("true") }
+    let port: u16 = if std.os.target() is .Windows { 8081 } else { 8080 }
+    let sock = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move sock)
+    std.sys.Net.send(sock, "hello")?
+}
+"""
+    for body in [source.clone(), source.replace("std.sys.Net.send(sock, \"hello\")?", "let _ = std.sys.Net.send(sock, \"hello\")?")] {
+        let r = scan([("src/demo.blood", body.clone())])?
+        for b in r.behaviors { assert b.kind != "environment" }
+    }
+}
+
+test "discarding the environment itself does not connect unrelated results" {
+    for source in [
+        "fn sample() {\nlet _ = MockEnv.vars()\nlet _ = MockNetwork.post(\"constant\")\n}",
+        "fn read() { let _ = MockEnv.vars() }\nfn sample() {\nlet result = read()\nMockNetwork.post(result)\n}",
+    ] {
+        let r = scan([("src/demo.blood", source.clone())])?
+        for b in r.behaviors { assert b.kind != "environment" }
+    }
+}
+
+test "discarding a network result still detects the actual environment transfer" {
+    for body in [
+        "let _ = MockEnv.vars()\nlet _ = MockNetwork.post(MockEnv.vars())",
+        "let data = MockEnv.vars()\nlet _ = MockNetwork.post(data)",
+        "let _data = MockEnv.vars()\nMockNetwork.post(_data)",
+    ] {
+        expect_behavior(scan([("src/demo.blood", "fn sample() {\n$body\n}")])?, "environment", true)
+    }
+}
+
+test "an assignment inside a control-flow block still carries values" {
+    for body in [
+        "if ready { let data = MockEnv.vars()\nMockNetwork.post(data)\n}",
+        "if ready { if checked { let data = MockEnv.vars()\nMockNetwork.post(data)\n}\n}",
+        "let data = []\nwhile ready { data = MockEnv.vars()\nMockNetwork.post(data)\n}",
+        "let data = []\nif ready { data.extend(MockEnv.vars())\nMockNetwork.post(data)\n}",
+    ] {
+        expect_behavior(scan([("src/demo.blood", "fn sample() {\n$body\n}")])?, "environment", true)
+    }
+}
+
+test "binding names are real names rather than control-flow keywords" {
+    for item in [
+        ("if ready { let data = source()", "data"),
+        ("if ready { if checked { let data = source()", "data"),
+        ("while ready { cmd.args = data", "cmd"),
+        ("if ready { data.extend(source())", "data"),
+        ("fn sample() { let data = source()", "data"),
+        ("return request.body(data)", ""),
+        ("defer request.header(data)", ""),
+        ("if ready { note(\"let fake = source()\")", ""),
+        ("let port: u16 = if ready { 8081", "port"),
+        ("for entry in MockEnv.vars() {", "entry"),
+        ("if on is .Some(data) {", "data"),
+        ("let mut data = source()", "data"),
+    ] {
+        let code = split_layers(item.0).code
+        assert assigned_name(code) == item.1
+    }
+}

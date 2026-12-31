@@ -50,7 +50,8 @@ priv fn param_name(raw: str) -> str {
 }
 
 priv fn identifies(s: str, name: str) -> bool {
-    if name.is_empty() || !s.contains(name) { return false }
+    // The discard pattern is not a variable reference.
+    if name.is_empty() || name == "_" || !s.contains(name) { return false }
     let i: u64 = 0
     while i < s.len() {
         if !is_word_byte(s.byte(i)) { i += 1; continue }
@@ -143,7 +144,7 @@ priv fn row_leaves(names: OwnNames, rows: [FlowRow], at: u64, kind: str, mut bud
 }
 
 priv fn enqueue(mut work: Reached, scope: str, name: str) {
-    if name.is_empty() || work.list.len() >= REACH { return }
+    if name.is_empty() || name == "_" || work.list.len() >= REACH { return }
     let key = "$scope\n$name"
     if work.seen.contains_str(key) { return }
     work.seen.insert(key, work.list.len())
@@ -240,7 +241,9 @@ priv fn learn_calls(code: str, row: u64, mut callers: std.SecureMap<str, u64>, m
 priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u64>, sites: [CallSite], names: OwnNames, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut ended: std.SecureMap<str, u64>, mut budget: u64) -> bool {
     let source = rows[origin]
     let group = "${source.owner}:${source.origin}"
-    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key) }
+    // A discarded source can still directly reach a sink on its own row. Never
+    // cache that check as a verdict for another discarded source in the function.
+    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key), whole: source.binding != "_" }
     work.seen.insert("${source.scope}\n${source.binding}", 0)
     let at: u64 = 0
     while at < work.list.len() {
@@ -443,7 +446,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
                 literal = "\x00"
             }
             // A call consumes a path or URL. Its return value is not that path.
-            if !binding.is_empty() && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
+            if !binding.is_empty() && binding != "_" && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
                 (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) {
                 copied += literal.len()
                 if copied > 4194304 { return false }
