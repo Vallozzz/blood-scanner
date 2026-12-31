@@ -129,6 +129,27 @@ pub fn assigned_name(code: str) -> str {
     ""
 }
 
+/// Every name in a pattern that takes a value apart, such as `for (key, value) in pairs {`.
+pub fn pattern_names(code: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let from: u64 = 0
+    let close = ")"
+    if code.starts_with("for (") { from = 4; close = " in " }
+    else if code.starts_with("let (") { from = 4 }
+    else if (try code.find(" is .")) is .Ok(i) { from = i + 5 }
+    else { return names }
+    let end = try { code.find_from(close, from)? } catch { _ => return names }
+    while from < end && names.len() < 64 {
+        while from < end && !is_word_byte(code.byte(from)) { from += 1 }
+        let name = first_name(code, from)
+        if name.is_empty() { break }
+        from += name.len()
+        // `Some` in `.Some(value)` is not a variable.
+        if from <= end && name != "mut" && name != "_" && (from == code.len() || code.byte(from) != '(') { names.push(name) }
+    }
+    names
+}
+
 /// Whether this last statement of a function can be its result. An `assert` has none.
 pub fn gives_result(code: str) -> bool {
     let word = leading_word(code)

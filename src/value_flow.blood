@@ -329,6 +329,7 @@ priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, caller
                 enqueue(mut work, row.scope, "@file:${row.literal}")
             }
             enqueue(mut work, row.scope, row.binding)
+            for name in pattern_names(row.code) { enqueue(mut work, row.scope, name) }
             // What goes into a queue comes out of it again under the same name.
             if (try row.code.find(".send(")) is .Ok(dot) {
                 let on = receiver_before(row.code, dot)
